@@ -1,0 +1,5 @@
+bookstore\BookstoreData.class
+bookstore\StoreController$BookView.class
+bookstore\StoreController.class
+bookstore\BookCatalog.class
+bookstore\Book.class

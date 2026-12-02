@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <title>BookStore</title>
+</head>
+
+<body>
+    <h1>Danh mục sách</h1>
+    <p id="status">Đang tải danh mục...</p>
+    <ul id="books"></ul>
+
+    <h2>Giỏ hàng</h2>
+    <p id="cart-message" role="status"></p>
+    <ul id="cart-items"></ul>
+    <p>Tổng tiền: <strong id="cart-total">0 ₫</strong></p>
+    <h2>Đặt hàng COD</h2>
+    <form id="checkout-form">
+        <p>
+            <label>Họ tên
+                <input name="customer" required minlength="2" maxlength="100">
+            </label>
+        </p>
+        <p>
+            <label>Số điện thoại
+                <input name="phone" type="tel" required pattern="0[0-9]{9}">
+            </label>
+        </p>
+        <p>
+            <label>Địa chỉ giao hàng
+                <textarea name="address" required minlength="8" maxlength="250"></textarea>
+            </label>
+        </p>
+        <button type="submit">Đặt hàng</button>
+    </form>
+    <p id="checkout-message" role="status"></p>
+
+    <script>
+        const cart = new Map();
+        const bookList = document.getElementById("books");
+        const cartList = document.getElementById("cart-items");
+        const status = document.getElementById("status");
+        const cartMessage = document.getElementById("cart-message");
+        const cartTotal = document.getElementById("cart-total");
+
+        const money = new Intl.NumberFormat("vi-VN", {
+            style: "currency",
+            currency: "VND"
+        });
+
+        function createButton(label, onClick) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = label;
+            button.addEventListener("click", onClick);
+            return button;
+        }
+
+        function changeQuantity(book, change) {
+            const currentQuantity = cart.get(book.id)?.quantity ?? 0;
+            const newQuantity = currentQuantity + change;
+
+            if (newQuantity > book.stock) {
+                cartMessage.textContent = `Chỉ còn ${book.stock} cuốn ${book.title}.`;
+                return;
+            }
+
+            if (newQuantity <= 0) {
+                cart.delete(book.id);
+            } else {
+                cart.set(book.id, { book, quantity: newQuantity });
+            }
+
+            cartMessage.textContent = "";
+            renderCart();
+        }
+
+        function renderCart() {
+            cartList.replaceChildren();
+            let total = 0;
+
+            for (const { book, quantity } of cart.values()) {
+                const subtotal = book.price * quantity;
+                total += subtotal;
+
+                const row = document.createElement("li");
+                row.append(
+                    `${book.title} × ${quantity} — ${money.format(subtotal)} `,
+                    createButton("−", () => changeQuantity(book, -1)),
+                    createButton("+", () => changeQuantity(book, 1)),
+                    createButton("Xóa", () => changeQuantity(book, -quantity))
+                );
+
+                cartList.appendChild(row);
+            }
+
+            cartTotal.textContent = money.format(total);
+        }
+        const checkoutForm = document.getElementById("checkout-form");
+        const checkoutMessage = document.getElementById("checkout-message");
+        let pendingOrder;
+
+        checkoutForm.addEventListener("submit", async event => {
+            event.preventDefault();
+
+            if (cart.size === 0) {
+                checkoutMessage.textContent = "Hãy thêm sách vào giỏ trước khi đặt hàng.";
+                return;
+            }
+
+            const submitButton = checkoutForm.querySelector("button");
+            const fields = Object.fromEntries(new FormData(checkoutForm));
+            const items = Array.from(cart.values(), ({ book, quantity }) => ({
+                bookId: book.id,
+                quantity
+            }));
+
+            const payload = { ...fields, items };
+            const payloadKey = JSON.stringify(payload);
+
+            if (pendingOrder?.key !== payloadKey) {
+                pendingOrder = { key: payloadKey, id: crypto.randomUUID() };
+            }
+
+            submitButton.disabled = true;
+            checkoutMessage.textContent = "Đang gửi đơn hàng…";
+
+            try {
+                const csrfResponse = await fetch("/api/csrf");
+                if (!csrfResponse.ok) {
+                    throw new Error("Không thể chuẩn bị yêu cầu đặt hàng.");
+                }
+
+                const { headerName, token } = await csrfResponse.json();
+                const response = await fetch("/api/orders", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        [headerName]: token
+                    },
+                    body: JSON.stringify({ ...payload, requestId: pendingOrder.id })
+                });
+
+                const result = await response.json();
+                if (!response.ok) {
+                    throw new Error(result.error || "Đặt hàng thất bại.");
+                }
+
+                pendingOrder = undefined;
+                cart.clear();
+                renderCart();
+                checkoutForm.reset();
+                checkoutMessage.textContent =
+                    `Đặt hàng thành công. Mã đơn: ${result.id}. Tổng tiền: ${money.format(result.total)}.`;
+                await loadBooks();
+            } catch (error) {
+                checkoutMessage.textContent = error.message;
+            } finally {
+                submitButton.disabled = false;
+            }
+        });
+
+        async function loadBooks() {
+            try {
+                const response = await fetch("/api/books");
+                if (!response.ok) {
+                    throw new Error("Không tải được danh mục sách.");
+                }
+
+                const books = await response.json();
+                bookList.replaceChildren();
+
+                for (const book of books) {
+                    const row = document.createElement("li");
+                    const addButton = createButton(
+                        "Thêm vào giỏ",
+                        () => changeQuantity(book, 1)
+                    );
+
+                    addButton.disabled = book.stock === 0;
+                    row.append(
+                        `${book.title} — ${money.format(book.price)} — Còn ${book.stock} cuốn `,
+                        addButton
+                    );
+                    bookList.appendChild(row);
+                }
+
+                status.textContent = books.length ? "" : "Danh mục đang trống.";
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        }
+
+        loadBooks();
+    </script>
+</body>
+
+</html>
